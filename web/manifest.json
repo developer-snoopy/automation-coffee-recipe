@@ -1,0 +1,35 @@
+{
+    "name": "BrewMate",
+    "short_name": "BrewMate",
+    "start_url": ".",
+    "display": "standalone",
+    "background_color": "#F6F1EA",
+    "theme_color": "#3D2B22",
+    "description": "원두와 Taste Map을 바탕으로 맞춤 브루 레시피를 추천합니다.",
+    "orientation": "any",
+    "prefer_related_applications": false,
+    "icons": [
+        {
+            "src": "icons/Icon-192.png",
+            "sizes": "192x192",
+            "type": "image/png"
+        },
+        {
+            "src": "icons/Icon-512.png",
+            "sizes": "512x512",
+            "type": "image/png"
+        },
+        {
+            "src": "icons/Icon-maskable-192.png",
+            "sizes": "192x192",
+            "type": "image/png",
+            "purpose": "maskable"
+        },
+        {
+            "src": "icons/Icon-maskable-512.png",
+            "sizes": "512x512",
+            "type": "image/png",
+            "purpose": "maskable"
+        }
+    ]
+}

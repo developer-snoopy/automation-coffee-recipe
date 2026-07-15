@@ -1,0 +1,341 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function owns(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    function isDate(value) {
+      return value is timestamp || value is string || value is number;
+    }
+
+    function validTasteValues(taste) {
+      return taste.balance is number
+        && taste.balance >= 1 && taste.balance <= 5
+        && taste.aftertaste is number
+        && taste.aftertaste >= 1 && taste.aftertaste <= 5
+        && taste.sweet is number && taste.sweet >= 1 && taste.sweet <= 5
+        && taste.acidity is number && taste.acidity >= 1 && taste.acidity <= 5
+        && taste.body is number && taste.body >= 1 && taste.body <= 5;
+    }
+
+    function validTaste(taste) {
+      return taste is map
+        && taste.keys().hasOnly([
+          'balance', 'aftertaste', 'sweet', 'acidity', 'body'
+        ])
+        && taste.keys().hasAll([
+          'balance', 'aftertaste', 'sweet', 'acidity', 'body'
+        ])
+        && validTasteValues(taste);
+    }
+
+    function validRecipe(recipe) {
+      return recipe is map
+        && recipe.keys().hasOnly([
+          'grindAmount', 'waterTemperature', 'brewTime'
+        ])
+        && recipe.keys().hasAll([
+          'grindAmount', 'waterTemperature', 'brewTime'
+        ])
+        && recipe.grindAmount is number
+        && recipe.grindAmount >= 12 && recipe.grindAmount <= 24
+        && recipe.waterTemperature is number
+        && recipe.waterTemperature >= 80 && recipe.waterTemperature <= 96
+        && recipe.brewTime is number
+        && recipe.brewTime >= 120 && recipe.brewTime <= 300;
+    }
+
+    function validBean(bean) {
+      return bean is map
+        && bean.keys().hasOnly([
+          'name',
+          'origin',
+          'variety',
+          'processingMethod',
+          'roastLevel',
+          'roastDate',
+          'createdAt',
+          'updatedAt'
+        ])
+        && bean.keys().hasAll([
+          'name',
+          'origin',
+          'variety',
+          'processingMethod',
+          'roastLevel',
+          'roastDate',
+          'createdAt',
+          'updatedAt'
+        ])
+        && bean.name is string && bean.name.size() > 0 && bean.name.size() <= 120
+        && bean.origin is string && bean.origin.size() > 0 && bean.origin.size() <= 120
+        && bean.variety is string && bean.variety.size() > 0 && bean.variety.size() <= 120
+        && bean.processingMethod is string
+        && bean.processingMethod.size() > 0
+        && bean.processingMethod.size() <= 64
+        && bean.roastLevel in [
+          'light', 'medium-light', 'medium', 'medium-dark', 'dark'
+        ]
+        && isDate(bean.roastDate)
+        && isDate(bean.createdAt)
+        && isDate(bean.updatedAt);
+    }
+
+    function validTasteProfile(profile) {
+      return profile is map
+        && profile.keys().hasOnly([
+          'label',
+          'balance',
+          'aftertaste',
+          'sweet',
+          'acidity',
+          'body',
+          'isDefault',
+          'createdAt',
+          'updatedAt'
+        ])
+        && profile.keys().hasAll([
+          'label',
+          'balance',
+          'aftertaste',
+          'sweet',
+          'acidity',
+          'body',
+          'isDefault',
+          'createdAt',
+          'updatedAt'
+        ])
+        && profile.label is string
+        && profile.label.size() > 0
+        && profile.label.size() <= 120
+        && profile.isDefault is bool
+        && validTasteValues(profile)
+        && isDate(profile.createdAt)
+        && isDate(profile.updatedAt);
+    }
+
+    function validStatus(status) {
+      return status in ['pending', 'recommended', 'brewing', 'completed'];
+    }
+
+    function validStatusTransition(oldStatus, newStatus) {
+      return oldStatus == newStatus
+        || (oldStatus == 'pending' && newStatus == 'recommended')
+        || (oldStatus == 'recommended'
+          && newStatus in ['brewing', 'completed'])
+        || (oldStatus == 'brewing' && newStatus == 'completed');
+    }
+
+    function validBrewCore(data) {
+      return data.beanId is string
+        && data.beanId.size() > 0
+        && data.beanId.size() <= 128
+        && validBean(data.beanSnapshot)
+        && validTaste(data.tastePreferenceSnapshot)
+        && validRecipe(data.recommendedRecipe)
+        && validTaste(data.predictedTaste)
+        && data.predictionUncertainty is number
+        && data.predictionUncertainty >= 0
+        && data.predictionUncertainty <= 4
+        && data.modelVersion is string
+        && data.modelVersion.size() > 0
+        && data.modelVersion.size() <= 128
+        && validStatus(data.status)
+        && isDate(data.createdAt)
+        && isDate(data.recommendedAt)
+        && isDate(data.updatedAt);
+    }
+
+    function validTiming(data) {
+      return (data.status in ['pending', 'recommended']
+          && !('brewingStartedAt' in data)
+          && !('expectedFinishAt' in data))
+        || (data.status == 'brewing'
+          && 'brewingStartedAt' in data
+          && 'expectedFinishAt' in data
+          && isDate(data.brewingStartedAt)
+          && isDate(data.expectedFinishAt))
+        || (data.status == 'completed'
+          && ((!('brewingStartedAt' in data)
+              && !('expectedFinishAt' in data))
+            || ('brewingStartedAt' in data
+              && 'expectedFinishAt' in data
+              && isDate(data.brewingStartedAt)
+              && isDate(data.expectedFinishAt))));
+    }
+
+    function validCompletedFeedback(data) {
+      return data.quickRating in ['up', 'down']
+        && data.followedRecipeExactly is bool
+        && isDate(data.feedbackAt)
+        && (!('detailedTaste' in data) || validTaste(data.detailedTaste))
+        && ((data.followedRecipeExactly == true
+            && !('actualRecipeUsed' in data))
+          || (data.followedRecipeExactly == false
+            && 'actualRecipeUsed' in data
+            && validRecipe(data.actualRecipeUsed)));
+    }
+
+    function hasNoFeedback(data) {
+      return !data.keys().hasAny([
+        'quickRating',
+        'followedRecipeExactly',
+        'actualRecipeUsed',
+        'detailedTaste',
+        'feedbackAt'
+      ]);
+    }
+
+    match /users/{uid} {
+      allow read: if owns(uid);
+      allow create: if owns(uid)
+        && request.resource.data.keys().hasOnly([
+          'displayName', 'email', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.keys().hasAll([
+          'displayName', 'email', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.displayName is string
+        && request.resource.data.displayName.size() > 0
+        && request.resource.data.displayName.size() <= 120
+        && request.resource.data.email is string
+        && request.resource.data.email.size() <= 320
+        && isDate(request.resource.data.createdAt)
+        && isDate(request.resource.data.updatedAt);
+      allow update: if owns(uid)
+        && request.resource.data.keys().hasOnly([
+          'displayName', 'email', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.displayName is string
+        && request.resource.data.displayName.size() > 0
+        && request.resource.data.displayName.size() <= 120
+        && request.resource.data.email is string
+        && request.resource.data.email.size() <= 320
+        && isDate(request.resource.data.updatedAt);
+      allow delete: if false;
+    }
+
+    match /users/{uid}/beans/{beanId} {
+      allow read: if owns(uid);
+      allow create: if owns(uid) && validBean(request.resource.data);
+      allow update: if owns(uid)
+        && validBean(request.resource.data)
+        && request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if owns(uid);
+    }
+
+    match /users/{uid}/tastePreferences/{prefId} {
+      allow read: if owns(uid);
+      allow create: if owns(uid)
+        && validTasteProfile(request.resource.data);
+      allow update: if owns(uid)
+        && validTasteProfile(request.resource.data)
+        && request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if owns(uid);
+    }
+
+    match /users/{uid}/brewRequests/{requestId} {
+      allow read: if owns(uid);
+      allow create: if owns(uid)
+        && request.resource.data.keys().hasOnly([
+          'beanId',
+          'beanSnapshot',
+          'tastePreferenceSnapshot',
+          'recommendedRecipe',
+          'predictedTaste',
+          'predictionUncertainty',
+          'modelVersion',
+          'status',
+          'createdAt',
+          'recommendedAt',
+          'updatedAt'
+        ])
+        && request.resource.data.keys().hasAll([
+          'beanId',
+          'beanSnapshot',
+          'tastePreferenceSnapshot',
+          'recommendedRecipe',
+          'predictedTaste',
+          'predictionUncertainty',
+          'modelVersion',
+          'status',
+          'createdAt',
+          'recommendedAt',
+          'updatedAt'
+        ])
+        && request.resource.data.status in ['pending', 'recommended']
+        && validBrewCore(request.resource.data)
+        && hasNoFeedback(request.resource.data);
+      allow update: if owns(uid)
+        && resource.data.status != 'completed'
+        && request.resource.data.keys().hasOnly([
+          'beanId',
+          'beanSnapshot',
+          'tastePreferenceSnapshot',
+          'recommendedRecipe',
+          'predictedTaste',
+          'predictionUncertainty',
+          'modelVersion',
+          'status',
+          'createdAt',
+          'recommendedAt',
+          'updatedAt',
+          'brewingStartedAt',
+          'expectedFinishAt',
+          'quickRating',
+          'followedRecipeExactly',
+          'actualRecipeUsed',
+          'detailedTaste',
+          'feedbackAt'
+        ])
+        && validBrewCore(request.resource.data)
+        && validTiming(request.resource.data)
+        && validStatusTransition(
+          resource.data.status,
+          request.resource.data.status
+        )
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status',
+          'updatedAt',
+          'brewingStartedAt',
+          'expectedFinishAt',
+          'quickRating',
+          'followedRecipeExactly',
+          'actualRecipeUsed',
+          'detailedTaste',
+          'feedbackAt'
+        ])
+        && ((request.resource.data.status == 'completed'
+            && validCompletedFeedback(request.resource.data))
+          || (request.resource.data.status != 'completed'
+            && hasNoFeedback(request.resource.data)));
+      allow delete: if false;
+    }
+
+    match /users/{uid}/personalization/{documentId} {
+      allow read: if owns(uid);
+      allow write: if false;
+    }
+
+    match /models/global {
+      allow read: if signedIn();
+      allow write: if false;
+    }
+
+    match /models/global/versions/{versionId} {
+      allow read: if signedIn();
+      allow write: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

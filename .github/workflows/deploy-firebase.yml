@@ -1,0 +1,83 @@
+name: Deploy Firebase
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: firebase-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Hosting and backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    env:
+      FIREBASE_CONFIG_JSON: ${{ secrets.FIREBASE_CONFIG_JSON }}
+      FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+      FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate deployment configuration
+        shell: bash
+        run: |
+          for name in FIREBASE_CONFIG_JSON FIREBASE_SERVICE_ACCOUNT_JSON FIREBASE_PROJECT_ID; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::$name is required."
+              exit 1
+            fi
+          done
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: functions/package-lock.json
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.32.5
+          cache: true
+      - id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ env.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          project_id: ${{ vars.FIREBASE_PROJECT_ID }}
+      - name: Write Firebase client configuration
+        shell: bash
+        run: |
+          mkdir -p config
+          printf '%s' "$FIREBASE_CONFIG_JSON" > config/firebase.json
+      - run: flutter pub get
+      - name: Validate Firebase client configuration
+        shell: bash
+        run: |
+          dart run tool/validate_release_config.dart \
+            config/firebase.json \
+            --project-id "$FIREBASE_PROJECT_ID"
+          FUNCTION_REGION=$(node -e \
+            "const c=require('./config/firebase.json'); process.stdout.write(c.COFFEE_FUNCTION_REGION)")
+          printf 'FUNCTION_REGION=%s\n' "$FUNCTION_REGION" >> "$GITHUB_ENV"
+      - run: flutter test
+      - name: Build production Web app
+        run: >-
+          flutter build web --release
+          --dart-define-from-file=config/firebase.json
+      - name: Install Functions dependencies
+        run: npm --prefix functions ci
+      - name: Test Functions
+        run: npm --prefix functions test
+      - name: Deploy Firebase resources
+        run: >-
+          npx --yes firebase-tools@14.13.0 deploy
+          --project "$FIREBASE_PROJECT_ID"
+          --only hosting,functions,firestore:rules,firestore:indexes,storage
+          --non-interactive
+      - name: Remove restored configuration
+        if: always()
+        shell: bash
+        run: rm -f config/firebase.json

@@ -1,0 +1,178 @@
+name: Deploy iOS
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: Semantic app version
+        required: true
+        default: 1.0.0
+        type: string
+      build_number:
+        description: Positive build number; blank uses the workflow run number
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-store-connect
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: TestFlight
+    runs-on: macos-14
+    timeout-minutes: 45
+    environment: app-store-connect
+    env:
+      FIREBASE_CONFIG_JSON: ${{ secrets.FIREBASE_CONFIG_JSON }}
+      IOS_CERTIFICATE_BASE64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
+      IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+      IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+      IOS_GOOGLE_REVERSED_CLIENT_ID: ${{ secrets.IOS_GOOGLE_REVERSED_CLIENT_ID }}
+      APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+      APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+      APP_STORE_CONNECT_API_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_KEY_BASE64 }}
+      INPUT_BUILD_NUMBER: ${{ inputs.build_number }}
+      VERSION_NAME: ${{ inputs.version_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate release configuration
+        shell: bash
+        run: |
+          for name in FIREBASE_CONFIG_JSON IOS_CERTIFICATE_BASE64 IOS_CERTIFICATE_PASSWORD \
+            IOS_PROVISIONING_PROFILE_BASE64 IOS_GOOGLE_REVERSED_CLIENT_ID \
+            APP_STORE_CONNECT_KEY_ID APP_STORE_CONNECT_ISSUER_ID \
+            APP_STORE_CONNECT_API_KEY_BASE64; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::$name is required."
+              exit 1
+            fi
+          done
+          if [[ ! "$VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::version_name must use major.minor.patch format."
+            exit 1
+          fi
+          BUILD_NUMBER="${INPUT_BUILD_NUMBER:-$GITHUB_RUN_NUMBER}"
+          if [[ ! "$BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::build_number must be a positive integer."
+            exit 1
+          fi
+          echo "BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.32.5
+          cache: true
+      - name: Install signing identity and profile
+        shell: bash
+        run: |
+          CERTIFICATE_PATH="$RUNNER_TEMP/distribution.p12"
+          PROFILE_PATH="$RUNNER_TEMP/profile.mobileprovision"
+          PROFILE_PLIST="$RUNNER_TEMP/profile.plist"
+          KEYCHAIN_PATH="$RUNNER_TEMP/brewmate-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -base64 32)"
+
+          printf '%s' "$IOS_CERTIFICATE_BASE64" | base64 --decode > "$CERTIFICATE_PATH"
+          printf '%s' "$IOS_PROVISIONING_PROFILE_BASE64" | base64 --decode > "$PROFILE_PATH"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$CERTIFICATE_PATH" -P "$IOS_CERTIFICATE_PASSWORD" \
+            -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple: -s \
+            -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH"
+
+          security cms -D -i "$PROFILE_PATH" > "$PROFILE_PLIST"
+          PROFILE_UUID=$(/usr/libexec/PlistBuddy -c 'Print :UUID' "$PROFILE_PLIST")
+          PROFILE_NAME=$(/usr/libexec/PlistBuddy -c 'Print :Name' "$PROFILE_PLIST")
+          TEAM_ID=$(/usr/libexec/PlistBuddy -c 'Print :TeamIdentifier:0' "$PROFILE_PLIST")
+          APP_IDENTIFIER=$(/usr/libexec/PlistBuddy \
+            -c 'Print :Entitlements:application-identifier' "$PROFILE_PLIST")
+          if [[ "${APP_IDENTIFIER#*.}" != "com.developersnoopy.brewmate" ]]; then
+            echo "::error::The provisioning profile does not match com.developersnoopy.brewmate."
+            exit 1
+          fi
+          /usr/libexec/PlistBuddy \
+            -c 'Print :Entitlements:com.apple.developer.applesignin:0' \
+            "$PROFILE_PLIST" >/dev/null
+
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          cp "$PROFILE_PATH" \
+            "$HOME/Library/MobileDevice/Provisioning Profiles/$PROFILE_UUID.mobileprovision"
+
+          printf 'GOOGLE_REVERSED_CLIENT_ID=%s\n' \
+            "$IOS_GOOGLE_REVERSED_CLIENT_ID" > ios/Flutter/GoogleSignIn.xcconfig
+          {
+            printf 'DEVELOPMENT_TEAM=%s\n' "$TEAM_ID"
+            printf 'CODE_SIGN_STYLE=Manual\n'
+            printf 'CODE_SIGN_IDENTITY=Apple Distribution\n'
+            printf 'PROVISIONING_PROFILE_SPECIFIER=%s\n' "$PROFILE_NAME"
+          } > ios/Flutter/Signing.xcconfig
+
+          cp ios/ExportOptions.plist.example ios/ExportOptions.plist
+          /usr/libexec/PlistBuddy -c "Set :teamID $TEAM_ID" ios/ExportOptions.plist
+          /usr/libexec/PlistBuddy \
+            -c "Set :provisioningProfiles:com.developersnoopy.brewmate $PROFILE_NAME" \
+            ios/ExportOptions.plist
+
+          echo "KEYCHAIN_PATH=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+          echo "PROFILE_UUID=$PROFILE_UUID" >> "$GITHUB_ENV"
+      - name: Write Firebase client configuration
+        shell: bash
+        run: |
+          mkdir -p config
+          printf '%s' "$FIREBASE_CONFIG_JSON" > config/firebase.json
+      - run: flutter pub get
+      - name: Validate Firebase client configuration
+        run: >-
+          dart run tool/validate_release_config.dart
+          config/firebase.json
+          --ios-reversed-client-id "$IOS_GOOGLE_REVERSED_CLIENT_ID"
+      - name: Build signed IPA
+        run: >-
+          flutter build ipa --release
+          --build-name="$VERSION_NAME"
+          --build-number="$BUILD_NUMBER"
+          --dart-define-from-file=config/firebase.json
+          --export-options-plist=ios/ExportOptions.plist
+          --obfuscate
+          --split-debug-info=build/symbols/ios
+      - name: Preserve release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: brewmate-ios-${{ inputs.version_name }}-${{ env.BUILD_NUMBER }}
+          path: |
+            build/ios/ipa/*.ipa
+            build/ios/archive/Runner.xcarchive/dSYMs
+            build/symbols/ios
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload to TestFlight
+        shell: bash
+        run: |
+          API_KEY_DIRECTORY="$HOME/.appstoreconnect/private_keys"
+          API_KEY_PATH="$API_KEY_DIRECTORY/AuthKey_$APP_STORE_CONNECT_KEY_ID.p8"
+          mkdir -p "$API_KEY_DIRECTORY"
+          printf '%s' "$APP_STORE_CONNECT_API_KEY_BASE64" | base64 --decode > "$API_KEY_PATH"
+          IPA_PATH=$(find build/ios/ipa -name '*.ipa' -print -quit)
+          if [[ -z "$IPA_PATH" ]]; then
+            echo "::error::No IPA was produced."
+            exit 1
+          fi
+          xcrun altool --upload-app --type ios --file "$IPA_PATH" \
+            --apiKey "$APP_STORE_CONNECT_KEY_ID" \
+            --apiIssuer "$APP_STORE_CONNECT_ISSUER_ID"
+      - name: Remove restored credentials
+        if: always()
+        shell: bash
+        run: |
+          security delete-keychain "$KEYCHAIN_PATH" 2>/dev/null || true
+          rm -f "$HOME/Library/MobileDevice/Provisioning Profiles/$PROFILE_UUID.mobileprovision"
+          rm -f "$HOME/.appstoreconnect/private_keys/AuthKey_$APP_STORE_CONNECT_KEY_ID.p8"
+          rm -f ios/Flutter/GoogleSignIn.xcconfig ios/Flutter/Signing.xcconfig
+          rm -f ios/ExportOptions.plist config/firebase.json

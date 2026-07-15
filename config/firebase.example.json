@@ -1,0 +1,16 @@
+{
+  "COFFEE_REQUIRE_FIREBASE": true,
+  "COFFEE_DEMO_MODE": false,
+  "COFFEE_FIREBASE_API_KEY": "replace-with-web-api-key",
+  "COFFEE_FIREBASE_PROJECT_ID": "replace-with-project-id",
+  "COFFEE_FIREBASE_MESSAGING_SENDER_ID": "replace-with-sender-id",
+  "COFFEE_FIREBASE_AUTH_DOMAIN": "replace-with-project.firebaseapp.com",
+  "COFFEE_FIREBASE_STORAGE_BUCKET": "replace-with-project.firebasestorage.app",
+  "COFFEE_FIREBASE_WEB_APP_ID": "replace-with-web-app-id",
+  "COFFEE_FIREBASE_ANDROID_APP_ID": "replace-with-android-app-id",
+  "COFFEE_FIREBASE_IOS_APP_ID": "replace-with-ios-app-id",
+  "COFFEE_IOS_BUNDLE_ID": "com.developersnoopy.brewmate",
+  "COFFEE_FUNCTION_REGION": "us-central1",
+  "COFFEE_GOOGLE_SERVER_CLIENT_ID": "replace-with-web-oauth-client-id.apps.googleusercontent.com",
+  "COFFEE_GOOGLE_IOS_CLIENT_ID": "replace-with-ios-oauth-client-id.apps.googleusercontent.com"
+}
